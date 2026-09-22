@@ -14,7 +14,7 @@ class DiscoveryEngine:
         self.session = requests.Session()
 
         self.session.headers.update({
-            "User-Agent": "novaRAG/1.0",
+            "User-Agent": "Mozilla/5.0 (compatible; novaRAG/1.0)",
             "Accept": "application/json",
         })
 
@@ -22,54 +22,58 @@ class DiscoveryEngine:
 
         url = f"{self.base_url}/openapi.json"
 
-        last_response = None
-
-        for attempt in range(3):
+        for attempt in range(5):
 
             try:
                 response = self.session.get(
                     url,
-                    timeout=15
+                    timeout=30
                 )
-
-                last_response = response
 
                 if response.status_code == 429:
 
                     retry_after = response.headers.get("Retry-After")
 
-                    if retry_after:
-                        try:
-                            wait_time = min(float(retry_after), 10)
-                        except ValueError:
-                            wait_time = 2 ** attempt
-                    else:
-                        wait_time = 2 ** attempt
+                    try:
+                        wait_time = float(retry_after) if retry_after else 5
+                    except ValueError:
+                        wait_time = 5
 
-                    if attempt < 2:
+                    # Cap the wait so the scan does not hang indefinitely.
+                    wait_time = min(max(wait_time, 3), 30)
+
+                    if attempt < 4:
+                        print(
+                            f"Target returned 429. "
+                            f"Retrying in {wait_time} seconds..."
+                        )
                         time.sleep(wait_time)
                         continue
+
+                    raise RuntimeError(
+                        "Target API returned HTTP 429 after multiple retries."
+                    )
 
                 response.raise_for_status()
 
                 spec = response.json()
-
                 break
 
-            except requests.RequestException:
+            except requests.RequestException as e:
 
-                if attempt == 2:
-                    raise
+                if attempt == 4:
+                    raise RuntimeError(
+                        f"Unable to retrieve target OpenAPI specification: {e}"
+                    ) from e
 
-                time.sleep(2 ** attempt)
+                wait_time = min(3 * (attempt + 1), 15)
 
-        else:
-            if last_response is not None:
-                last_response.raise_for_status()
+                print(
+                    f"Discovery request failed: {e}. "
+                    f"Retrying in {wait_time} seconds..."
+                )
 
-            raise RuntimeError(
-                "Unable to retrieve target OpenAPI specification."
-            )
+                time.sleep(wait_time)
 
         paths = spec.get("paths", {})
         schemas = spec.get("components", {}).get("schemas", {})
@@ -87,7 +91,6 @@ class DiscoveryEngine:
 
             for method, details in methods.items():
 
-                # OpenAPI can contain non-HTTP keys.
                 if method.lower() not in {
                     "get",
                     "post",
